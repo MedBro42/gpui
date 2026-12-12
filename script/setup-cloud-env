@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Prepares a Linux cloud machine for a folder that holds two checkouts side by
+# side: this repository (gpui/) and the budget app (gpui-budget-starter/).
+#
+# Usage: script/setup-cloud-env [FOLDER]
+#   FOLDER is the one that holds both checkouts. Without it, the script uses
+#   the current folder if it holds them, and otherwise the folder above this
+#   checkout, so it works both as an environment setup script (which starts in
+#   the checkouts folder) and when run by hand from inside gpui/.
+#
+# Every step is best-effort: a failed download is reported, never fatal, so it
+# cannot stop a session from starting. Safe to run again.
+export DEBIAN_FRONTEND=noninteractive PATH="$HOME/.cargo/bin:/root/.cargo/bin:$PATH"
+step() { echo "== $*"; "$@" || echo "!! failed, skipped: $*"; }
+
+if [ -n "${1:-}" ]; then
+  ROOT="$1"
+elif [ -d gpui ] || [ -d gpui-budget-starter ]; then
+  ROOT="$PWD"
+else
+  ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+fi
+echo "== checkouts folder: $ROOT"
+
+# apt-get needs root; use sudo when the script runs as another user.
+SUDO=""
+if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null; then SUDO=sudo; fi
+
+# Linux libraries GPUI links against, software GPU drivers for running the
+# app without a graphics card, and a virtual screen for screenshots.
+step $SUDO apt-get update -qq
+step $SUDO apt-get install -y -qq --no-install-recommends \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri xvfb imagemagick
+
+# Rust 1.100.0 (rust-toolchain.toml) builds and tests GPUI and the desktop
+# app; the browser build needs this pinned nightly with the WebAssembly target.
+if command -v rustup >/dev/null; then
+  step rustup toolchain install 1.100.0 --profile minimal -c clippy -c rustfmt
+  step rustup toolchain install nightly-2026-11-30 --profile minimal \
+    -t wasm32-unknown-unknown
+else
+  echo "!! rustup not found, Rust toolchains not installed"
+fi
+
+# wasm-bindgen 0.2.130 (must match the app's Cargo.lock): the official release
+# build, checked against its SHA-256 before it is installed.
+WB=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+SUM=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+URL=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130
+if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen 0.2.130" ]; then
+  T=$(mktemp -d)
+  step curl -fsSL --retry 3 -o "$T/wb.tgz" "$URL/$WB.tar.gz"
+  if echo "$SUM  $T/wb.tgz" | sha256sum -c --quiet - 2>/dev/null; then
+    step tar -xzf "$T/wb.tgz" -C "$T"
+    step $SUDO install -m 755 "$T/$WB/wasm-bindgen" /usr/local/bin/wasm-bindgen
+  else
+    echo "!! wasm-bindgen download missing or changed, not installed"
+  fi
+  rm -rf "$T"
+fi
+
+# Download both checkouts' Rust dependencies so the first build needs no
+# network.
+if command -v cargo >/dev/null; then
+  for repo in gpui gpui-budget-starter; do
+    if [ -f "$ROOT/$repo/Cargo.lock" ]; then
+      (cd "$ROOT/$repo" && step cargo +1.100.0 fetch --locked)
+    else
+      echo "!! $ROOT/$repo not found, its dependencies not fetched"
+    fi
+  done
+fi
+
+echo "== setup finished"
+exit 0
