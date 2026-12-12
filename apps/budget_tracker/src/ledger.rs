@@ -1,5 +1,11 @@
-use std::{fmt, io, path::Path, path::PathBuf};
+use std::fmt;
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
@@ -246,6 +252,7 @@ impl Ledger {
     }
 
     /// Reads a ledger from disk. A missing file is an empty ledger, not an error.
+    #[cfg(not(target_family = "wasm"))]
     pub fn load(path: &Path) -> anyhow::Result<Ledger> {
         match std::fs::read_to_string(path) {
             Ok(json) => Ledger::from_json(&json)
@@ -256,11 +263,13 @@ impl Ledger {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn default_data_path() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("budget_tracker").join("ledger.json"))
 }
 
 /// Writes through a temporary file so a crash mid-write never leaves a half-written ledger.
+#[cfg(not(target_family = "wasm"))]
 pub fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

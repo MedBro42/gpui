@@ -1,4 +1,6 @@
-use std::{path::PathBuf, rc::Rc};
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     Action, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -7,7 +9,7 @@ use gpui::{
 };
 
 use crate::{
-    ledger::{self, Category, Cents, Kind, Ledger, Transaction, TransactionId},
+    ledger::{Category, Cents, Kind, Ledger, Transaction, TransactionId},
     text_input::{self, TextInput},
     theme,
 };
@@ -52,9 +54,32 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Where the ledger is kept between runs.
 pub enum Storage {
+    #[cfg(not(target_family = "wasm"))]
     File(PathBuf),
+    /// The browser's storage, reached through `window.budgetStore` on the page.
+    #[cfg(target_family = "wasm")]
+    Browser,
     /// Nothing is saved: used by tests, and after a load error so a damaged file isn't overwritten.
     Memory,
+}
+
+/// How the screen is arranged: side by side on a desktop, stacked on a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    Wide,
+    Compact,
+}
+
+impl Layout {
+    const COMPACT_BELOW: gpui::Pixels = px(720.);
+
+    fn for_window(window: &Window) -> Self {
+        if window.viewport_size().width < Self::COMPACT_BELOW {
+            Layout::Compact
+        } else {
+            Layout::Wide
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,9 +191,9 @@ impl BudgetView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Storage::File(path) = &self.storage else {
+        if matches!(self.storage, Storage::Memory) {
             return;
-        };
+        }
         let json = match self.ledger.to_json() {
             Ok(json) => json,
             Err(error) => {
@@ -176,16 +201,30 @@ impl BudgetView {
                 return;
             }
         };
-        let path = path.clone();
         // Chain onto the previous write so an older snapshot never lands after a newer one.
         let previous = self.pending_save.take();
-        let write = cx.background_spawn(async move {
-            if let Some(previous) = previous {
-                previous.await;
+        let write: Task<Result<(), String>> = match &self.storage {
+            Storage::Memory => return,
+            #[cfg(not(target_family = "wasm"))]
+            Storage::File(path) => {
+                let path = path.clone();
+                cx.background_spawn(async move {
+                    if let Some(previous) = previous {
+                        previous.await;
+                    }
+                    crate::ledger::write_atomically(&path, &json)
+                        .map_err(|error| format!("Could not save to {}: {error}", path.display()))
+                })
             }
-            ledger::write_atomically(&path, &json)
-                .map_err(|error| format!("Could not save to {}: {error}", path.display()))
-        });
+            // Browser storage is JavaScript, which only runs on the page's own thread.
+            #[cfg(target_family = "wasm")]
+            Storage::Browser => cx.spawn(async move |_, _| {
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                crate::web_storage::save(json).await
+            }),
+        };
         self.pending_save = Some(cx.spawn(async move |this, cx| {
             let result = write.await;
             this.update(cx, |this, cx| {
@@ -199,7 +238,7 @@ impl BudgetView {
         }));
     }
 
-    fn render_summary(&self) -> impl IntoElement {
+    fn render_summary(&self, layout: Layout) -> impl IntoElement {
         let balance = self.ledger.balance();
         let balance_color = if balance >= Cents(0) {
             theme::POSITIVE
@@ -208,21 +247,26 @@ impl BudgetView {
         };
         div()
             .flex()
-            .gap_4()
+            .gap(match layout {
+                Layout::Wide => px(16.),
+                Layout::Compact => px(8.),
+            })
             .child(summary_card(
                 "Money in",
                 self.ledger.total_income(),
                 theme::POSITIVE,
+                layout,
             ))
             .child(summary_card(
                 "Money out",
                 self.ledger.total_expenses(),
                 theme::NEGATIVE,
+                layout,
             ))
-            .child(summary_card("Left over", balance, balance_color))
+            .child(summary_card("Left over", balance, balance_color, layout))
     }
 
-    fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_form(&self, layout: Layout, cx: &mut Context<Self>) -> impl IntoElement {
         let kind_toggle = div()
             .flex()
             .p_1()
@@ -264,14 +308,20 @@ impl BudgetView {
                     .debug_selector(|| "add-button".into())
                     .flex()
                     .justify_center()
-                    .py_2()
+                    .py(match layout {
+                        Layout::Wide => px(8.),
+                        Layout::Compact => px(12.),
+                    })
                     .rounded_md()
                     .bg(rgb(theme::ACCENT))
                     .hover(|style| style.bg(rgb(theme::ACCENT_HOVER)))
                     .cursor_pointer()
                     .text_color(rgb(theme::BACKGROUND))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Add  (Enter)")
+                    .child(match layout {
+                        Layout::Wide => "Add  (Enter)",
+                        Layout::Compact => "Add",
+                    })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.submit(&Submit, window, cx)
                     })),
@@ -401,14 +451,15 @@ impl BudgetView {
         card("Where it goes").child(body)
     }
 
-    fn render_transactions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_transactions(&self, layout: Layout, cx: &mut Context<Self>) -> impl IntoElement {
+        // On a phone the whole page scrolls, so the list takes its full height.
         let list = div()
             .id("transactions")
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll();
+            .when(layout == Layout::Wide, |list| {
+                list.flex_1().min_h(px(0.)).overflow_y_scroll()
+            });
         let list = if self.ledger.transactions().is_empty() {
             list.child(
                 div()
@@ -416,7 +467,10 @@ impl BudgetView {
                     .flex()
                     .justify_center()
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child("No transactions yet. Add your first one on the left."),
+                    .child(match layout {
+                        Layout::Wide => "No transactions yet. Add your first one on the left.",
+                        Layout::Compact => "No transactions yet. Add your first one above.",
+                    }),
             )
         } else {
             list.children(
@@ -428,7 +482,9 @@ impl BudgetView {
                     .collect::<Vec<_>>(),
             )
         };
-        card("Transactions").flex_1().min_h(px(0.)).child(list)
+        card("Transactions")
+            .when(layout == Layout::Wide, |card| card.flex_1().min_h(px(0.)))
+            .child(list)
     }
 }
 
@@ -530,13 +586,22 @@ fn field(label: &'static str, input: impl IntoElement) -> impl IntoElement {
         )
 }
 
-fn summary_card(label: &'static str, amount: Cents, color: u32) -> impl IntoElement {
+fn summary_card(
+    label: &'static str,
+    amount: Cents,
+    color: u32,
+    layout: Layout,
+) -> impl IntoElement {
     div()
         .flex_1()
+        .min_w(px(0.))
         .flex()
         .flex_col()
         .gap_1()
-        .p_5()
+        .p(match layout {
+            Layout::Wide => px(20.),
+            Layout::Compact => px(12.),
+        })
         .rounded_lg()
         .border_1()
         .border_color(rgb(theme::BORDER))
@@ -549,7 +614,11 @@ fn summary_card(label: &'static str, amount: Cents, color: u32) -> impl IntoElem
         )
         .child(
             div()
-                .text_2xl()
+                .map(|this| match layout {
+                    Layout::Wide => this.text_2xl(),
+                    Layout::Compact => this.text_base(),
+                })
+                .truncate()
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(color))
                 .child(amount.to_string()),
@@ -557,7 +626,8 @@ fn summary_card(label: &'static str, amount: Cents, color: u32) -> impl IntoElem
 }
 
 impl Render for BudgetView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = Layout::for_window(window);
         let storage_error = self.storage_error.clone().map(|error| {
             div()
                 .p_3()
@@ -568,64 +638,87 @@ impl Render for BudgetView {
                 .text_color(rgb(theme::NEGATIVE))
                 .child(error)
         });
+        let header = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Budget Tracker"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Track what comes in and what goes out."),
+            );
 
-        div()
+        let root = div()
             .key_context("BudgetView")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .size_full()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .p_6()
             .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
-            .text_size(px(15.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Budget Tracker"),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Track what comes in and what goes out."),
-                    ),
-            )
-            .children(storage_error)
-            .child(self.render_summary())
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .gap_5()
-                    .child(
-                        div()
-                            .id("form-column")
-                            .w(px(380.))
-                            .flex_none()
-                            .overflow_y_scroll()
-                            .child(self.render_form(cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap_5()
-                            .child(self.render_breakdown())
-                            .child(self.render_transactions(cx)),
-                    ),
-            )
+            .text_size(px(15.));
+
+        match layout {
+            Layout::Wide => root
+                .flex()
+                .flex_col()
+                .gap_5()
+                .p_6()
+                .child(header)
+                .children(storage_error)
+                .child(self.render_summary(layout))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .gap_5()
+                        .child(
+                            div()
+                                .id("form-column")
+                                .w(px(380.))
+                                .flex_none()
+                                .overflow_y_scroll()
+                                .child(self.render_form(layout, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap_5()
+                                .child(self.render_breakdown())
+                                .child(self.render_transactions(layout, cx)),
+                        ),
+                )
+                .into_any_element(),
+            // One column that scrolls as a whole, like a phone app.
+            Layout::Compact => root
+                .id("page")
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .p_4()
+                        .pb_8()
+                        .child(header)
+                        .children(storage_error)
+                        .child(self.render_summary(layout))
+                        .child(self.render_form(layout, cx))
+                        .child(self.render_breakdown())
+                        .child(self.render_transactions(layout, cx)),
+                )
+                .into_any_element(),
+        }
     }
 }
 

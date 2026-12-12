@@ -15,14 +15,20 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-dirs = "6.0.0"
-env_logger.workspace = true
 gpui = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 log.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 unicode-segmentation.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+dirs = "6.0.0"
+env_logger.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
