@@ -1,0 +1,28 @@
+[package]
+name = "budget_tracker"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "A small desktop budget tracker built with GPUI"
+license = "Apache-2.0"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "budget_tracker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+dirs = "6.0.0"
+env_logger.workspace = true
+gpui = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+log.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
