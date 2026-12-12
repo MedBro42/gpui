@@ -718,6 +718,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "budget_tracker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "env_logger",
+ "gpui",
+ "gpui_platform",
+ "log",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

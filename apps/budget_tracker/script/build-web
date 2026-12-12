@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Builds the browser version of the budget tracker into a folder ready to host.
+#
+# Needs: the nightly toolchain gpui_platform_web uses (with the wasm32 target),
+# and wasm-bindgen-cli matching the wasm-bindgen version in Cargo.lock.
+#
+# Usage: apps/budget_tracker/script/build-web [out-dir]
+set -euo pipefail
+
+TOOLCHAIN=nightly-2026-11-30
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+APP="$ROOT/apps/budget_tracker"
+OUT="${1:-$ROOT/target/budget_tracker_web}"
+
+cd "$ROOT"
+cargo "+$TOOLCHAIN" build -p budget_tracker --target wasm32-unknown-unknown --release
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+wasm-bindgen --target web --no-typescript --out-dir "$OUT" \
+    target/wasm32-unknown-unknown/release/budget_tracker.wasm
+
+cp "$APP/web/index.html" "$OUT/index.html"
+ls -lh "$OUT"

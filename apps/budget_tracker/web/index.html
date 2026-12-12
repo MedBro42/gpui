@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Budget Tracker</title>
+<meta name="claude:search" content="A personal budget tracker app. Add income and expenses with a description, amount and category, and see money in, money out and what is left over, with a colored bar showing where spending goes and a list of transactions you can delete. Dark, app-like screen that works on a phone. Similar to a simple expense tracker or spending log.">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Budget">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0f1115;color:#e7e9ee;font:16px/1.5 system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:100%}
+#status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;z-index:1}
+#status h1{margin:0;font-size:32px;line-height:1.05}
+#status p{margin:0;color:#9aa1b2;max-width:32em}
+#bar{width:min(280px,70vw);height:6px;border-radius:3px;background:#1d2029;overflow:hidden}
+#fill{height:100%;width:0;background:#6c8cff;transition:width .2s}
+#status.error #bar{display:none}
+#status.error p{color:#f2667a}
+@media(prefers-reduced-motion:reduce){#fill{transition:none}}
+</style>
+</head>
+<body>
+<div id="status" role="status">
+  <h1>Budget Tracker</h1>
+  <div id="bar"><div id="fill"></div></div>
+  <p id="msg">Loading the app…</p>
+</div>
+<script>
+{
+  // The app (Rust, compiled to WebAssembly) loads and saves through this object.
+  // Your budget goes to your own private space in Claude when that is reachable,
+  // and to this browser otherwise.
+  const KEY = "budget_tracker.ledger";
+  const local = {
+    get() { try { return localStorage.getItem(KEY); } catch { return null; } },
+    set(json) { try { localStorage.setItem(KEY, json); return true; } catch { return false; } },
+  };
+  let remote = null;
+  const say = text => { const m = document.getElementById("msg"); if (m) m.textContent = text; };
+  // The app's window opens once load() answers; take the loading screen down after it paints.
+  const reveal = () => setTimeout(() => document.getElementById("status")?.remove(), 150);
+
+  async function connect() {
+    const use = window.claude && window.claude.use;
+    if (!use) return null;
+    const db = await use("db");
+    const user = db && await use("user");
+    const id = user && await user.id();
+    if (!id) return null;
+    const ref = db.doc("data/users/" + id + "/budget");
+    // Wait for an answer from the store itself: a cached copy may be stale or empty.
+    const snap = await new Promise((resolve, reject) => {
+      const stop = ref.onSnapshot(s => {
+        if (!s.metadata.fromCache) { queueMicrotask(stop); resolve(s); }
+      }, reject);
+    });
+    const body = snap.exists ? snap.data() : undefined;
+    return { ref, json: body && typeof body.json === "string" ? body.json : null };
+  }
+
+  window.budgetStore = {
+    async load() {
+      say("Loading your budget…");
+      const timeout = new Promise(r => setTimeout(() => r(null), 12000));
+      const found = await Promise.race([connect().catch(() => null), timeout]);
+      reveal();
+      if (found) {
+        remote = found.ref;
+        // Nothing saved to your account yet: bring over anything this browser kept.
+        return JSON.stringify({ ledger: found.json ?? local.get(), warning: null });
+      }
+      return JSON.stringify({
+        ledger: local.get(),
+        warning: "Your Claude storage couldn't be reached, so changes are saved in this browser only.",
+      });
+    },
+    async save(json) {
+      const kept = local.set(json);
+      if (remote) {
+        await remote.set({ json, saved_at: new Date().toISOString() });
+      } else if (!kept) {
+        throw "this browser won't let the page store data";
+      }
+    },
+  };
+}
+</script>
+<script type="module">
+import init from "./budget_tracker.js";
+const status = document.getElementById("status");
+const msg = document.getElementById("msg");
+const fill = document.getElementById("fill");
+const MB = n => (n / 1048576).toFixed(1) + " MB";
+
+try {
+  const response = await fetch("./budget_tracker_bg.wasm");
+  if (!response.ok) throw new Error("download failed (" + response.status + ")");
+  const total = Number(response.headers.get("Content-Length")) || 0;
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    msg.textContent = "Loading the app… " + MB(received) + (total ? " of " + MB(total) : "");
+    fill.style.width = total ? Math.min(100, received / total * 100) + "%" : "50%";
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  fill.style.width = "100%";
+  msg.textContent = "Starting…";
+  await init({ module_or_path: bytes });
+} catch (error) {
+  status.classList.add("error");
+  msg.textContent = "The app couldn't start: " + (error && error.message || error);
+  console.error(error);
+}
+</script>
+</body>
+</html>
