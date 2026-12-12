@@ -544,7 +544,7 @@ fn transaction_row(
                         .text_color(rgb(theme::NEGATIVE))
                         .bg(rgb(theme::SURFACE_SUNKEN))
                 })
-                .child("✕")
+                .child("×")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove(id, cx))),
         )
 }
